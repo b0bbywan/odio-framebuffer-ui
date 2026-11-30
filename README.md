@@ -26,7 +26,8 @@
 
 A single-window QtWebEngine browser drawing straight onto `/dev/fb0`, with no
 X server or Wayland compositor: one page, full screen, no chrome around it. It
-is published as a Debian package to the [odio APT repository](https://apt.odio.love).
+is published as a Debian package to the [odio APT repository](https://apt.odio.love),
+with Arch Linux packages attached to the releases.
 
 The source in [`src/`](src) derives from
 [Framebuffer-browser](https://github.com/e1z0/Framebuffer-browser) at commit
@@ -101,6 +102,7 @@ there and a rebuild.
 
 - `amd64` (Debian trixie)
 - `arm64` (Debian trixie / Raspberry Pi OS trixie)
+- `x86_64` and `aarch64` (Arch Linux / Arch Linux ARM)
 
 No `armhf`. Raspberry Pi OS armhf is Raspbian, a separate rebuild of the
 archive, and it publishes the `qt6-webengine` source and its `Architecture: all`
@@ -142,7 +144,12 @@ which becomes a `~` version so apt upgrades off it:
 git tag v2.0.0-rc1 && git push origin v2.0.0-rc1
 ```
 
-Branch pushes build but publish nothing; they are versioned `0.0.0+ci.<sha>`.
+Branch pushes build but publish nothing; they are versioned `0.0.0+ci.<sha>`
+(`0.0.0.ci.<sha>` for Arch).
+
+A manual run on `main` builds the Arch packages of the version in the
+changelog, from its tag. It publishes nothing either: they are attached to the
+release by hand.
 
 ## Builder images
 
@@ -159,6 +166,14 @@ gh workflow run build-images.yml
 Plain debhelper, in [`debian/`](debian), native format: the source and its
 packaging live in the same repo, so the version carries no Debian revision.
 `Depends` comes from `dh_shlibdeps`, and lintian gates every build.
+
+The Arch package ([`packaging/arch/PKGBUILD`](packaging/arch/PKGBUILD)) is built
+on Arch: trixie's `amd64` binary has copy relocations against Qt, which Arch's
+Qt refuses at startup. It requires at least the Qt minor it was built with. If a
+newer Qt breaks it, bump `pkgrel` and run the workflow by hand. Every build is
+installed in a clean container, where
+[`smoke-test.sh`](packaging/arch/smoke-test.sh) has it load a page and run its
+script.
 
 ## License
 
