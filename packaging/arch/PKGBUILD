@@ -1,0 +1,43 @@
+# Built on Arch, not repackaged from the .deb: trixie's amd64 binary has copy
+# relocations against Qt, which Arch's Qt refuses at startup.
+#
+# debian/changelog holds the version; CI overrides it. Bump pkgrel to rebuild
+# a released version against a newer Qt, and reset it to 1 on a new version.
+
+pkgname=odio-kiosk
+pkgver=${KIOSK_VERSION:-$(sed -nE '1s/^[^(]*\(([^)]*)\).*/\1/p' "$startdir/../../debian/changelog")}
+pkgrel=1
+pkgdesc="QtWebEngine kiosk browser for the Linux framebuffer"
+arch=('x86_64' 'aarch64')
+url="https://github.com/b0bbywan/odio-framebuffer-ui"
+# The browser source, and the packaging around it.
+license=('LGPL-3.0-only' 'MIT')
+# Plus qt6-base, versioned in package().
+depends=('curl' 'gcc-libs' 'glibc' 'nss' 'qt6-webengine')
+makedepends=('cmake' 'qt6-base')
+backup=('etc/default/odio-kiosk')
+options=('!debug')
+# CI puts its own tarball here, which makepkg uses instead of downloading.
+source=("$pkgname-$pkgver.tar.gz::$url/archive/refs/tags/v$pkgver.tar.gz")
+sha256sums=('SKIP')
+
+build() {
+  cmake -S "odio-framebuffer-ui-$pkgver" -B "build-$pkgver" \
+    -DCMAKE_BUILD_TYPE=None \
+    -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build "build-$pkgver"
+}
+
+package() {
+  # The binary needs the symbol version of the Qt minor it was built with
+  # (Qt_6.12): an older Qt has to be refused at install, not at startup.
+  depends+=("qt6-base>=$(pkgconf --modversion Qt6Core | cut -d. -f1,2)")
+
+  DESTDIR="$pkgdir" cmake --install "build-$pkgver"
+
+  cd "odio-framebuffer-ui-$pkgver"
+  install -Dm644 debian/odio-kiosk@.user.service \
+    "$pkgdir/usr/lib/systemd/user/odio-kiosk@.service"
+  install -Dm644 debian/odio-kiosk.default "$pkgdir/etc/default/odio-kiosk"
+  install -Dm644 LICENSE LICENSE.LGPLv3 -t "$pkgdir/usr/share/licenses/$pkgname/"
+}

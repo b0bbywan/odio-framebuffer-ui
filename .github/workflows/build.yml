@@ -18,6 +18,8 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       version: ${{ steps.pick.outputs.version }}
+      arch_version: ${{ steps.pick.outputs.arch_version }}
+      arch_ref: ${{ steps.pick.outputs.arch_ref }}
     steps:
       - uses: actions/checkout@v7
 
@@ -49,8 +51,23 @@ jobs:
             VERSION="0.0.0+ci.${GITHUB_SHA:0:7}"
           fi
 
-          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
-          echo "${{ github.ref_name }} → deb version ${VERSION}"
+          # pkgver takes no '~' or '+'. vercmp sorts 2.1.0beta.1 below 2.1.0.
+          ARCH_VERSION="$(echo "${VERSION}" | sed 's/~//; s/+/./')"
+          ARCH_REF="${GITHUB_SHA}"
+          # A manual run off a branch packages the released version from its
+          # tag, to attach by hand: the first Arch packages of a release, or a
+          # pkgrel bump once a new Qt breaks them.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ github.ref_type }}" != "tag" ]; then
+            ARCH_VERSION="${BASE}"
+            ARCH_REF="v${BASE}"
+          fi
+
+          {
+            echo "version=${VERSION}"
+            echo "arch_version=${ARCH_VERSION}"
+            echo "arch_ref=${ARCH_REF}"
+          } >> "$GITHUB_OUTPUT"
+          echo "${{ github.ref_name }} → deb version ${VERSION}, Arch version ${ARCH_VERSION} (${ARCH_REF})"
 
   build:
     name: Build ${{ matrix.arch }}
@@ -136,16 +153,109 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
-  # `needs: build` waits for the whole matrix, so the release is published once
-  # with every arch — which immutable releases also require.
+  # Straight on the distribution, with no image of our own: Arch is rolling,
+  # and a baked Qt would lag behind the one users have.
+  build-arch:
+    name: Build Arch ${{ matrix.arch }}
+    needs: resolve
+    runs-on: ${{ matrix.runner }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include: &arch-targets
+          - arch: x86_64
+            runner: ubuntu-latest
+            image: archlinux:latest
+          # The official image is x86_64 only; this one is Arch Linux ARM.
+          - arch: aarch64
+            runner: ubuntu-24.04-arm
+            image: menci/archlinuxarm:latest
+            # pacman's download sandbox cannot apply its Landlock ruleset in
+            # this container. Only that part is off; signatures still apply.
+            pacman_args: --disable-sandbox-filesystem
+    container:
+      image: ${{ matrix.image }}
+
+    steps:
+      - name: Install build deps
+        run: |
+          pacman -Syu --noconfirm --needed ${{ matrix.pacman_args }} \
+            base-devel cmake git curl nss qt6-base qt6-webengine
+          useradd -m builder
+
+      # After git: without it, checkout has no history to archive a tag from.
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Build package
+        env:
+          KIOSK_VERSION: ${{ needs.resolve.outputs.arch_version }}
+          ARCH_REF: ${{ needs.resolve.outputs.arch_ref }}
+        run: |
+          git config --global --add safe.directory "${GITHUB_WORKSPACE}"
+          git archive --prefix="odio-framebuffer-ui-${KIOSK_VERSION}/" \
+            -o "packaging/arch/odio-kiosk-${KIOSK_VERSION}.tar.gz" "${ARCH_REF}"
+          chown -R builder packaging/arch
+          cd packaging/arch
+          # Arch Linux ARM may default to .pkg.tar.xz; the release takes .zst.
+          setpriv --reuid=builder --regid=builder --init-groups \
+            env HOME=/home/builder PKGEXT=.pkg.tar.zst makepkg --noconfirm
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7
+        with:
+          name: odio-kiosk-${{ matrix.arch }}-arch
+          path: packaging/arch/*.pkg.tar.zst
+          if-no-files-found: error
+          retention-days: 7
+
+  # A clean container, so a dependency the build pulled in cannot hide one the
+  # package forgot.
+  install-arch:
+    name: Install on Arch ${{ matrix.arch }}
+    needs: build-arch
+    runs-on: ${{ matrix.runner }}
+
+    strategy:
+      fail-fast: false
+      matrix:
+        include: *arch-targets
+    container:
+      image: ${{ matrix.image }}
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: odio-kiosk-${{ matrix.arch }}-arch
+          path: dist/
+
+      - name: Install and load a page
+        run: |
+          pacman -Syu --noconfirm ${{ matrix.pacman_args }}
+          pacman -U --noconfirm ${{ matrix.pacman_args }} dist/odio-kiosk-*-${{ matrix.arch }}.pkg.tar.zst
+          pacman -Qi odio-kiosk
+          pacman -Qkk odio-kiosk
+          # For the test's web server only, once the package has proven
+          # installable without it.
+          pacman -S --noconfirm --needed ${{ matrix.pacman_args }} python
+          packaging/arch/smoke-test.sh
+          pacman -R --noconfirm odio-kiosk
+
+  # Waits for both matrices, so the release is published once with every
+  # package — which immutable releases also require.
   release:
     name: Release and reindex
-    needs: build
+    needs: [build, install-arch]
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
       contents: write
-    uses: b0bbywan/odio-ci/.github/workflows/release.yml@v1.0.3
+    uses: b0bbywan/odio-ci/.github/workflows/release.yml@v1.1.0
     with:
-      artifact_pattern: odio-kiosk-*-deb
+      artifact_pattern: 'odio-kiosk-*-{deb,arch}'
     secrets:
       apt_repo_token: ${{ secrets.APT_REPO_TOKEN }}
