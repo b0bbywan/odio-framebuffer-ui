@@ -137,7 +137,7 @@ jobs:
         run: dpkg-deb -x dist/odio-kiosk_*_${{ matrix.arch }}.deb extract/
 
       - name: Check binary
-        uses: b0bbywan/odio-ci/actions/check-binary@v1.0.3
+        uses: b0bbywan/odio-ci/actions/check-binary@v1.1.0
         with:
           binary: extract/usr/bin/odio-kiosk
           arch: ${{ matrix.arch }}
